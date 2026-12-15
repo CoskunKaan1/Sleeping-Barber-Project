@@ -3,6 +3,7 @@
 
 #include <pthread.h>
 #include <semaphore.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <time.h>
 
@@ -113,6 +114,7 @@ typedef struct {
     /* Paylaşılan Durum (shop_mutex ile korunur) */
     BarberState barber_state;
     int current_customer_id;
+    int direct_customer_idx; /* -1 = Yok, 0..7 = Uyuyan berberi uyandırıp doğrudan oturan müşteri */
     int haircut_progress;
 
     CustomerState customer_states[NUM_CUSTOMERS];
@@ -141,10 +143,12 @@ typedef struct {
     bool shop_closed;
     bool simulation_running;
     bool simulation_finished;
-    bool abort_requested;
     bool initialized;
 
-    /* Zaman ve Olay Günlüğü */
+    /* Atomik İptal Bayrağı */
+    atomic_bool abort_requested;
+
+    /* Zaman ve Olay Günlüğü (log_mutex ile korunur) */
     struct timespec start_time;
     SimEvent events[MAX_EVENTS];
     int event_count;
@@ -160,7 +164,6 @@ typedef struct {
     BarberShop *shop;
     int customer_idx; /* 0..7 */
     int arrival_delay_ms;
-    int haircut_ms;
 } CustomerThreadArg;
 
 /* Yaşam Döngüsü ve Kontrol */

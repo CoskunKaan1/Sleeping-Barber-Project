@@ -3,6 +3,8 @@
 #include "barber_shop.h"
 #include "gui.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,17 +24,41 @@ static void print_usage(const char *prog) {
     printf("  -h, --help               Bu yardım mesajını gösterir\n");
 }
 
-static SimulationScenario parse_scenario(const char *name) {
+static bool parse_scenario(const char *name, SimulationScenario *out_scenario) {
+    if (strcmp(name, "demo") == 0) {
+        *out_scenario = SCENARIO_BALANCED_DEMO;
+        return true;
+    }
     if (strcmp(name, "rush") == 0) {
-        return SCENARIO_RUSH_HOUR;
+        *out_scenario = SCENARIO_RUSH_HOUR;
+        return true;
     }
     if (strcmp(name, "random") == 0) {
-        return SCENARIO_RANDOM;
+        *out_scenario = SCENARIO_RANDOM;
+        return true;
     }
     if (strcmp(name, "calm") == 0) {
-        return SCENARIO_NO_OVERFLOW;
+        *out_scenario = SCENARIO_NO_OVERFLOW;
+        return true;
     }
-    return SCENARIO_BALANCED_DEMO;
+    return false;
+}
+
+static bool parse_positive_int(const char *str, int min_val, int max_val, int *out_val) {
+    if (!str || str[0] == '\0') {
+        return false;
+    }
+    errno = 0;
+    char *endptr = NULL;
+    long val = strtol(str, &endptr, 10);
+    if (errno != 0 || endptr == str || *endptr != '\0') {
+        return false;
+    }
+    if (val < min_val || val > max_val) {
+        return false;
+    }
+    *out_val = (int)val;
+    return true;
 }
 
 static void print_cli_summary(const BarberShopSnapshot *snap, SimulationScenario scenario) {
@@ -135,23 +161,39 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "--cli") == 0) {
             cli_mode = true;
         } else if (strcmp(argv[i], "--scenario") == 0 && i + 1 < argc) {
-            scenario = parse_scenario(argv[++i]);
+            const char *s_arg = argv[++i];
+            if (!parse_scenario(s_arg, &scenario)) {
+                fprintf(stderr, "Hata: Geçersiz senaryo '%s' (geçerli: demo, rush, random, calm).\n", s_arg);
+                return 1;
+            }
         } else if (strcmp(argv[i], "--haircut-ms") == 0 && i + 1 < argc) {
-            haircut_ms = atoi(argv[++i]);
+            const char *h_arg = argv[++i];
+            if (!parse_positive_int(h_arg, 20, 60000, &haircut_ms)) {
+                fprintf(stderr, "Hata: Geçersiz --haircut-ms değeri '%s' (20..60000 arası olmalı).\n", h_arg);
+                return 1;
+            }
             haircut_explicit = true;
         } else if (strcmp(argv[i], "--arrival-ms") == 0 && i + 1 < argc) {
-            arrival_ms = atoi(argv[++i]);
+            const char *a_arg = argv[++i];
+            if (!parse_positive_int(a_arg, 5, 60000, &arrival_ms)) {
+                fprintf(stderr, "Hata: Geçersiz --arrival-ms değeri '%s' (5..60000 arası olmalı).\n", a_arg);
+                return 1;
+            }
         } else if (strcmp(argv[i], "--export-frames") == 0 && i + 1 < argc) {
             export_dir = argv[++i];
         } else if (strcmp(argv[i], "--auto-close-ms") == 0 && i + 1 < argc) {
-            gui_opts.auto_close_ms = atoi(argv[++i]);
+            const char *c_arg = argv[++i];
+            if (!parse_positive_int(c_arg, 50, 600000, &gui_opts.auto_close_ms)) {
+                fprintf(stderr, "Hata: Geçersiz --auto-close-ms değeri '%s' (50..600000 arası olmalı).\n", c_arg);
+                return 1;
+            }
         } else if (strcmp(argv[i], "--auto-screenshot") == 0 && i + 1 < argc) {
             gui_opts.auto_screenshot_path = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage(argv[0]);
             return 0;
         } else {
-            fprintf(stderr, "Bilinmeyen argüman: %s\n", argv[i]);
+            fprintf(stderr, "Bilinmeyen veya eksik parametreli argüman: %s\n", argv[i]);
             print_usage(argv[0]);
             return 1;
         }

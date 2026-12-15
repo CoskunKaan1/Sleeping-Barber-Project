@@ -29,15 +29,22 @@ static double elapsed_seconds_now(const BarberShop *shop) {
     return total < 0.0 ? 0.0 : total;
 }
 
-static bool is_abort_requested(BarberShop *shop) {
-    bool abort_flag;
-    pthread_mutex_lock(&shop->log_mutex);
-    abort_flag = shop->abort_requested;
-    pthread_mutex_unlock(&shop->log_mutex);
-    return abort_flag;
+static bool is_abort_requested(const BarberShop *shop) {
+    return atomic_load(&shop->abort_requested);
 }
 
-static void sleep_ms_interruptible(BarberShop *shop, int ms) {
+static int sem_wait_interruptible(sem_t *sem) {
+    while (sem_wait(sem) == -1) {
+        if (errno == EINTR) {
+            continue;
+        }
+        perror("sem_wait");
+        return -1;
+    }
+    return 0;
+}
+
+static void sleep_ms_interruptible(const BarberShop *shop, int ms) {
     const int step_ms = 15;
     int remaining = ms;
     while (remaining > 0) {
@@ -151,6 +158,7 @@ static void record_mutex_activity(BarberShop *shop, int owner_id) {
 static void reset_runtime_state(BarberShop *shop) {
     shop->barber_state = BARBER_SLEEPING;
     shop->current_customer_id = 0;
+    shop->direct_customer_idx = -1;
     shop->haircut_progress = 0;
 
     for (int i = 0; i < NUM_CUSTOMERS; ++i) {
@@ -182,9 +190,12 @@ static void reset_runtime_state(BarberShop *shop) {
     shop->shop_closed = false;
     shop->simulation_running = false;
     shop->simulation_finished = false;
-    shop->abort_requested = false;
+    atomic_store(&shop->abort_requested, false);
+
+    pthread_mutex_lock(&shop->log_mutex);
     shop->event_count = 0;
     clock_gettime(CLOCK_MONOTONIC, &shop->start_time);
+    pthread_mutex_unlock(&shop->log_mutex);
 }
 
 static int init_sync_primitives(BarberShop *shop) {
@@ -250,11 +261,14 @@ int barber_shop_init(BarberShop *shop,
     shop->arrival_base_ms = arrival_base_ms > 5 ? arrival_base_ms : 5;
     shop->enable_cli_output = enable_cli_output;
     shop->random_seed = (unsigned int)time(NULL) ^ 0x5A17B9U;
+    atomic_init(&shop->abort_requested, false);
 
     if (init_sync_primitives(shop) != 0) {
         return -1;
     }
+    pthread_mutex_lock(&shop->shop_mutex);
     reset_runtime_state(shop);
+    pthread_mutex_unlock(&shop->shop_mutex);
     shop->initialized = true;
     return 0;
 }
@@ -277,6 +291,7 @@ void barber_shop_reset(BarberShop *shop,
     if (!shop) {
         return;
     }
+    unsigned int prev_seed = shop->random_seed;
     if (shop->initialized) {
         barber_shop_request_abort(shop);
         barber_shop_wait_async(shop);
@@ -284,6 +299,9 @@ void barber_shop_reset(BarberShop *shop,
         shop->initialized = false;
     }
     barber_shop_init(shop, scenario, haircut_duration_ms, arrival_base_ms, enable_cli_output);
+    if (prev_seed != 0) {
+        shop->random_seed = prev_seed;
+    }
 }
 
 static void *barber_thread_fn(void *arg) {
@@ -297,7 +315,9 @@ static void *barber_thread_fn(void *arg) {
         pthread_mutex_lock(&shop->shop_mutex);
         record_mutex_activity(shop, -1);
 
-        if (shop->waiting_count == 0 && shop->shop_closed) {
+        bool all_customers_done = (shop->total_served + shop->total_left_full) >= NUM_CUSTOMERS;
+        if (shop->waiting_count == 0 && shop->direct_customer_idx < 0 &&
+            (shop->shop_closed || all_customers_done)) {
             shop->barber_state = BARBER_FINISHED;
             shop->current_customer_id = 0;
             shop->haircut_progress = 0;
@@ -309,7 +329,7 @@ static void *barber_thread_fn(void *arg) {
             break;
         }
 
-        if (shop->waiting_count == 0) {
+        if (shop->waiting_count == 0 && shop->direct_customer_idx < 0) {
             shop->barber_state = BARBER_SLEEPING;
             shop->current_customer_id = 0;
             shop->haircut_progress = 0;
@@ -322,10 +342,8 @@ static void *barber_thread_fn(void *arg) {
         pthread_mutex_unlock(&shop->shop_mutex);
 
         /* Müşteri gelene kadar veya dükkân kapanana kadar CPU harcamadan bekle */
-        while (sem_wait(&shop->sem_customers) == -1) {
-            if (errno != EINTR) {
-                break;
-            }
+        if (sem_wait_interruptible(&shop->sem_customers) != 0) {
+            break;
         }
 
         if (is_abort_requested(shop)) {
@@ -335,7 +353,9 @@ static void *barber_thread_fn(void *arg) {
         pthread_mutex_lock(&shop->shop_mutex);
         record_mutex_activity(shop, -1);
 
-        if (shop->shop_closed && shop->waiting_count == 0) {
+        all_customers_done = (shop->total_served + shop->total_left_full) >= NUM_CUSTOMERS;
+        if (shop->waiting_count == 0 && shop->direct_customer_idx < 0 &&
+            (shop->shop_closed || all_customers_done)) {
             shop->barber_state = BARBER_FINISHED;
             shop->current_customer_id = 0;
             shop->haircut_progress = 0;
@@ -347,53 +367,69 @@ static void *barber_thread_fn(void *arg) {
             break;
         }
 
-        if (shop->waiting_count == 0) {
-            /* Sahte/kapanış sinyali güvenliği */
+        int cust_idx = -1;
+        int cust_id = 0;
+
+        if (shop->direct_customer_idx >= 0) {
+            /* Uyuyan berberi doğrudan uyandıran müşteri zaten berber koltuğunda */
+            cust_idx = shop->direct_customer_idx;
+            shop->direct_customer_idx = -1;
+            cust_id = cust_idx + 1;
+            shop->barber_state = BARBER_CUTTING;
+            shop->haircut_progress = 0;
+
+            record_event_locked_shop(
+                shop,
+                EVT_HAIRCUT_START,
+                cust_id,
+                "Berber, doğrudan berber koltuğuna oturan Müşteri #%d ile tıraşa başlıyor.",
+                cust_id);
+        } else if (shop->waiting_count > 0) {
+            if (shop->barber_state == BARBER_SLEEPING) {
+                shop->barber_state = BARBER_WAKING;
+                shop->barber_woke_count++;
+                record_event_locked_shop(shop,
+                                         EVT_BARBER_WAKE,
+                                         0,
+                                         "Berber gelen müşteri sesiyle uyandı!");
+            }
+
+            /* FIFO kuyruğundan sıradaki müşteriyi çıkar */
+            cust_idx = shop->fifo_queue_indices[shop->queue_head];
+            shop->fifo_queue_indices[shop->queue_head] = -1;
+            shop->queue_head = (shop->queue_head + 1) % NUM_WAITING_CHAIRS;
+            shop->waiting_count--;
+
+            cust_id = cust_idx + 1;
+            int prev_seat = shop->customer_seat[cust_idx];
+            if (prev_seat >= 1 && prev_seat <= NUM_WAITING_CHAIRS) {
+                shop->chair_slots[prev_seat - 1] = 0;
+            }
+            shop->customer_seat[cust_idx] = 0;
+            shop->customer_states[cust_idx] = CUST_GETTING_HAIRCUT;
+            shop->current_customer_id = cust_id;
+            shop->barber_state = BARBER_CUTTING;
+            shop->haircut_progress = 0;
+
+            if (shop->served_order_count < NUM_CUSTOMERS) {
+                shop->served_order[shop->served_order_count++] = cust_id;
+            }
+
+            record_event_locked_shop(
+                shop,
+                EVT_HAIRCUT_START,
+                cust_id,
+                "Berber, #%d numaralı koltuktaki Müşteri #%d ile tıraşa başlıyor.",
+                prev_seat,
+                cust_id);
+        } else {
             pthread_mutex_unlock(&shop->shop_mutex);
             continue;
         }
 
-        if (shop->barber_state == BARBER_SLEEPING) {
-            shop->barber_state = BARBER_WAKING;
-            shop->barber_woke_count++;
-            record_event_locked_shop(shop,
-                                     EVT_BARBER_WAKE,
-                                     0,
-                                     "Berber gelen müşteri sesiyle uyandı!");
-        }
-
-        /* FIFO kuyruğundan sıradaki müşteriyi çıkar */
-        int cust_idx = shop->fifo_queue_indices[shop->queue_head];
-        shop->fifo_queue_indices[shop->queue_head] = -1;
-        shop->queue_head = (shop->queue_head + 1) % NUM_WAITING_CHAIRS;
-        shop->waiting_count--;
-
-        int cust_id = cust_idx + 1;
-        int prev_seat = shop->customer_seat[cust_idx];
-        if (prev_seat >= 1 && prev_seat <= NUM_WAITING_CHAIRS) {
-            shop->chair_slots[prev_seat - 1] = 0;
-        }
-        shop->customer_seat[cust_idx] = 0;
-        shop->customer_states[cust_idx] = CUST_GETTING_HAIRCUT;
-        shop->current_customer_id = cust_id;
-        shop->barber_state = BARBER_CUTTING;
-        shop->haircut_progress = 0;
-
-        if (shop->served_order_count < NUM_CUSTOMERS) {
-            shop->served_order[shop->served_order_count++] = cust_id;
-        }
-
-        record_event_locked_shop(
-            shop,
-            EVT_HAIRCUT_START,
-            cust_id,
-            "Berber, #%d numaralı koltuktaki Müşteri #%d ile tıraşa başlıyor.",
-            prev_seat,
-            cust_id);
-
         pthread_mutex_unlock(&shop->shop_mutex);
 
-        /* Seçilen müşteriye berber koltuğuna geçmesi için sinyal ver */
+        /* Seçilen müşteriye tıraşın başladığını / koltuğa alındığını bildir */
         sem_post(&shop->sem_barber_ready[cust_idx]);
 
         /* Tıraş süresini kademeli ilerleme ile gerçekleştir */
@@ -407,9 +443,9 @@ static void *barber_thread_fn(void *arg) {
                 break;
             }
             sleep_ms_interruptible(shop, step_ms);
-            pthread_mutex_lock(&shop->log_mutex);
+            pthread_mutex_lock(&shop->shop_mutex);
             shop->haircut_progress = (s * 100) / steps;
-            pthread_mutex_unlock(&shop->log_mutex);
+            pthread_mutex_unlock(&shop->shop_mutex);
         }
 
         if (is_abort_requested(shop)) {
@@ -455,7 +491,45 @@ static void *customer_thread_fn(void *arg) {
     record_mutex_activity(shop, cust_id);
     shop->total_arrived++;
 
-    if (shop->waiting_count < NUM_WAITING_CHAIRS) {
+    if (shop->barber_state == BARBER_SLEEPING &&
+        shop->current_customer_id == 0 &&
+        shop->waiting_count == 0 &&
+        shop->direct_customer_idx < 0) {
+        /* Berber uyuyor: ilk müşteri bekleme koltuğunu işgal etmeden doğrudan berber koltuğuna geçer */
+        shop->barber_state = BARBER_WAKING;
+        shop->barber_woke_count++;
+        shop->current_customer_id = cust_id;
+        shop->direct_customer_idx = cust_idx;
+        shop->haircut_progress = 0;
+        shop->customer_seat[cust_idx] = 0;
+        shop->customer_states[cust_idx] = CUST_GETTING_HAIRCUT;
+
+        if (shop->seated_order_count < NUM_CUSTOMERS) {
+            shop->seated_order[shop->seated_order_count++] = cust_id;
+        }
+        if (shop->served_order_count < NUM_CUSTOMERS) {
+            shop->served_order[shop->served_order_count++] = cust_id;
+        }
+
+        record_event_locked_shop(
+            shop,
+            EVT_BARBER_WAKE,
+            cust_id,
+            "Müşteri #%d dükkâna geldi, uyuyan berberi uyandırdı ve berber koltuğuna oturdu!",
+            cust_id);
+
+        pthread_mutex_unlock(&shop->shop_mutex);
+
+        sem_post(&shop->sem_customers);
+
+        if (sem_wait_interruptible(&shop->sem_barber_ready[cust_idx]) != 0) {
+            return NULL;
+        }
+        if (is_abort_requested(shop)) {
+            return NULL;
+        }
+        sem_wait_interruptible(&shop->sem_haircut_done[cust_idx]);
+    } else if (shop->waiting_count < NUM_WAITING_CHAIRS) {
         /* İlk boş bekleme koltuğunu bul */
         int seat_idx = -1;
         for (int s = 0; s < NUM_WAITING_CHAIRS; ++s) {
@@ -494,25 +568,19 @@ static void *customer_thread_fn(void *arg) {
 
         pthread_mutex_unlock(&shop->shop_mutex);
 
-        /* Berbere haber ver / uyuyorsa uyandır */
+        /* Berbere haber ver */
         sem_post(&shop->sem_customers);
 
         /* Berber koltuğuna çağrılmayı bekle */
-        while (sem_wait(&shop->sem_barber_ready[cust_idx]) == -1) {
-            if (errno != EINTR) {
-                break;
-            }
+        if (sem_wait_interruptible(&shop->sem_barber_ready[cust_idx]) != 0) {
+            return NULL;
         }
         if (is_abort_requested(shop)) {
             return NULL;
         }
 
         /* Tıraş bitene kadar bekle */
-        while (sem_wait(&shop->sem_haircut_done[cust_idx]) == -1) {
-            if (errno != EINTR) {
-                break;
-            }
-        }
+        sem_wait_interruptible(&shop->sem_haircut_done[cust_idx]);
     } else {
         /* 3 bekleme koltuğunun tamamı dolu -> müşteri dükkândan ayrılır */
         shop->customer_states[cust_idx] = CUST_LEFT_FULL;
@@ -531,17 +599,16 @@ static void *customer_thread_fn(void *arg) {
     return NULL;
 }
 
-static void build_arrival_schedule(const BarberShop *shop, int delays_ms[NUM_CUSTOMERS]) {
+static void build_arrival_schedule(BarberShop *shop, int delays_ms[NUM_CUSTOMERS]) {
     int H = shop->haircut_duration_ms;
     int A = shop->arrival_base_ms;
-    unsigned int seed = shop->random_seed;
 
     switch (shop->scenario) {
         case SCENARIO_BALANCED_DEMO:
             /*
              * Tüm durumları net gösteren dengeli senaryo:
              * - Başlangıçta berber uyur (0..0.25*H)
-             * - Müşteri 1 gelir ve berberi uyandırır
+             * - Müşteri 1 gelir ve berberi uyandırıp berber koltuğuna oturur
              * - Müşteri 2, 3, 4 bekleme koltuklarını (3/3) doldurur
              * - Müşteri 5 ve 6 yer bulamayıp ayrılır
              * - Müşteri 7 açılan bekleme koltuğuna oturur
@@ -578,7 +645,7 @@ static void build_arrival_schedule(const BarberShop *shop, int delays_ms[NUM_CUS
         default: {
             int acc = (H * 18) / 100;
             for (int i = 0; i < NUM_CUSTOMERS; ++i) {
-                int jitter = (int)(rand_r(&seed) % (unsigned int)(A + 40));
+                int jitter = (int)(rand_r(&shop->random_seed) % (unsigned int)(A + 40));
                 acc += jitter / 2;
                 delays_ms[i] = acc;
             }
@@ -612,16 +679,20 @@ int barber_shop_run_blocking(BarberShop *shop) {
         cargs[i].shop = shop;
         cargs[i].customer_idx = i;
         cargs[i].arrival_delay_ms = delays[i];
-        cargs[i].haircut_ms = shop->haircut_duration_ms;
     }
 
     if (pthread_create(&shop->barber_thread, NULL, barber_thread_fn, shop) != 0) {
+        pthread_mutex_lock(&shop->shop_mutex);
+        shop->simulation_running = false;
+        pthread_mutex_unlock(&shop->shop_mutex);
         return -1;
     }
 
     int created_customers = 0;
+    bool create_failed = false;
     for (int i = 0; i < NUM_CUSTOMERS; ++i) {
         if (pthread_create(&shop->customer_threads[i], NULL, customer_thread_fn, &cargs[i]) != 0) {
+            create_failed = true;
             barber_shop_request_abort(shop);
             break;
         }
@@ -632,7 +703,7 @@ int barber_shop_run_blocking(BarberShop *shop) {
         pthread_join(shop->customer_threads[i], NULL);
     }
 
-    /* Tüm 8 müşteri işini bitirdi; berbere kapanış sinyali gönder */
+    /* Tüm müşteriler işini bitirdi; berbere kapanış sinyali gönder */
     pthread_mutex_lock(&shop->shop_mutex);
     shop->shop_closed = true;
     pthread_mutex_unlock(&shop->shop_mutex);
@@ -640,12 +711,13 @@ int barber_shop_run_blocking(BarberShop *shop) {
 
     pthread_join(shop->barber_thread, NULL);
 
+    bool aborted = is_abort_requested(shop);
     pthread_mutex_lock(&shop->shop_mutex);
     shop->simulation_running = false;
-    shop->simulation_finished = !shop->abort_requested;
+    shop->simulation_finished = !aborted && !create_failed;
     pthread_mutex_unlock(&shop->shop_mutex);
 
-    return 0;
+    return create_failed ? -1 : 0;
 }
 
 static void *coordinator_thread_fn(void *arg) {
@@ -680,9 +752,7 @@ void barber_shop_request_abort(BarberShop *shop) {
     if (!shop || !shop->initialized) {
         return;
     }
-    pthread_mutex_lock(&shop->log_mutex);
-    shop->abort_requested = true;
-    pthread_mutex_unlock(&shop->log_mutex);
+    atomic_store(&shop->abort_requested, true);
 
     pthread_mutex_lock(&shop->shop_mutex);
     shop->shop_closed = true;

@@ -141,6 +141,12 @@ typedef struct {
 } UiLayout;
 
 typedef struct {
+    double row_heights[MAX_EVENTS];
+    int row_line_counts[MAX_EVENTS];
+    char row_lines[MAX_EVENTS][4][MAX_LOG_MSG];
+} LogScratch;
+
+typedef struct {
     bool light_theme;
     SimulationScenario selected_scenario;
     int haircut_ms;
@@ -148,6 +154,7 @@ typedef struct {
     HitTarget hovered;
     double log_scroll_offset;
     double log_max_scroll;
+    LogScratch *log_scratch;
 } UiState;
 
 typedef struct {
@@ -161,6 +168,7 @@ typedef struct {
     int elapsed_ui_ms;
     const char *auto_screenshot_path;
     bool auto_started;
+    bool prev_running;
     int prev_event_count;
 } GuiApp;
 
@@ -1199,22 +1207,22 @@ static void draw_event_log_panel(cairo_t *cr,
 
     double msg_w = vp.w - 72.0;
     double total_h = 0.0;
-    double *row_heights = (double *)calloc((size_t)snap->event_count, sizeof(double));
-    int *row_line_counts = (int *)calloc((size_t)snap->event_count, sizeof(int));
-    char (*row_lines)[4][MAX_LOG_MSG] = calloc((size_t)snap->event_count, sizeof(*row_lines));
-    if (!row_heights || !row_line_counts || !row_lines) {
-        free(row_heights);
-        free(row_line_counts);
-        free(row_lines);
+    LogScratch *local_scratch = NULL;
+    LogScratch *scratch = (ui && ui->log_scratch) ? ui->log_scratch : NULL;
+    if (!scratch) {
+        local_scratch = (LogScratch *)calloc(1, sizeof(LogScratch));
+        scratch = local_scratch;
+    }
+    if (!scratch) {
         return;
     }
 
     const double row_gap = 6.0;
     for (int i = 0; i < snap->event_count; ++i) {
-        int lc = wrap_text_lines(cr, snap->events[i].message, msg_w, row_lines[i]);
-        row_line_counts[i] = lc;
-        row_heights[i] = 10.0 + lc * 15.0 + 8.0;
-        total_h += row_heights[i] + row_gap;
+        int lc = wrap_text_lines(cr, snap->events[i].message, msg_w, scratch->row_lines[i]);
+        scratch->row_line_counts[i] = lc;
+        scratch->row_heights[i] = 10.0 + lc * 15.0 + 8.0;
+        total_h += scratch->row_heights[i] + row_gap;
     }
 
     double max_scroll = total_h > vp.h ? (total_h - vp.h) : 0.0;
@@ -1237,7 +1245,7 @@ static void draw_event_log_panel(cairo_t *cr,
 
     double cur_y = y_start;
     for (int i = 0; i < snap->event_count; ++i) {
-        double rh = row_heights[i];
+        double rh = scratch->row_heights[i];
         if (cur_y + rh >= vp.y - 4.0 && cur_y <= vp.y + vp.h + 4.0) {
             double ar, ag, ab;
             event_accent_rgb(snap->events[i].type, P, &ar, &ag, &ab);
@@ -1259,9 +1267,9 @@ static void draw_event_log_panel(cairo_t *cr,
             snprintf(tbuf, sizeof(tbuf), "%05.2fs", snap->events[i].timestamp_sec);
             draw_text_left(cr, tbuf, vp.x + 14.0, cur_y + 18.0, 10.2, 1, P->muted_r, P->muted_g, P->muted_b);
 
-            for (int l = 0; l < row_line_counts[i]; ++l) {
+            for (int l = 0; l < scratch->row_line_counts[i]; ++l) {
                 draw_text_left(cr,
-                               row_lines[i][l],
+                               scratch->row_lines[i][l],
                                vp.x + 62.0,
                                cur_y + 18.0 + l * 15.0,
                                11.0,
@@ -1275,9 +1283,7 @@ static void draw_event_log_panel(cairo_t *cr,
     }
 
     cairo_restore(cr);
-    free(row_heights);
-    free(row_line_counts);
-    free(row_lines);
+    free(local_scratch);
 }
 
 static void render_with_state(cairo_t *cr,
@@ -1312,7 +1318,8 @@ void gui_render_scene(cairo_t *cr, int width, int height, const BarberShopSnapsh
         (snap && snap->arrival_base_ms > 0) ? snap->arrival_base_ms : 300,
         HIT_NONE,
         0.0,
-        0.0};
+        0.0,
+        NULL};
     render_with_state(cr, width, height, &default_ui, snap);
 }
 
@@ -1515,12 +1522,14 @@ static gboolean on_ui_tick(gpointer user_data) {
         return TRUE;
     }
 
-    if (snap.event_count > app->prev_event_count) {
-        app->prev_event_count = snap.event_count;
-        app->ui.log_scroll_offset = 0.0;
+    if (snap.simulation_running || app->prev_running || snap.event_count != app->prev_event_count) {
+        if (snap.event_count > app->prev_event_count) {
+            app->prev_event_count = snap.event_count;
+            app->ui.log_scroll_offset = 0.0;
+        }
+        app->prev_running = snap.simulation_running;
+        gtk_widget_queue_draw(app->drawing_area);
     }
-
-    gtk_widget_queue_draw(app->drawing_area);
 
     if (app->auto_close_ms > 0) {
         app->elapsed_ui_ms += 40;
@@ -1577,6 +1586,7 @@ int gui_run(int *argc, char ***argv, BarberShop *shop, const GuiOptions *opts) {
     app.ui.haircut_ms = shop->haircut_duration_ms;
     app.ui.arrival_ms = shop->arrival_base_ms;
     app.ui.hovered = HIT_NONE;
+    app.ui.log_scratch = (LogScratch *)calloc(1, sizeof(LogScratch));
 
     if (opts) {
         app.auto_close_ms = opts->auto_close_ms;
@@ -1609,5 +1619,7 @@ int gui_run(int *argc, char ***argv, BarberShop *shop, const GuiOptions *opts) {
     gtk_widget_show_all(app.window);
     gtk_main();
 
+    free(app.ui.log_scratch);
+    app.ui.log_scratch = NULL;
     return 0;
 }

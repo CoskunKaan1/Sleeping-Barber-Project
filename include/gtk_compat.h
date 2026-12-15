@@ -24,7 +24,6 @@ typedef char gchar;
 typedef double gdouble;
 typedef int gboolean;
 typedef void *gpointer;
-typedef const void *gconstpointer;
 typedef ssize_t gssize;
 
 #ifndef TRUE
@@ -47,18 +46,6 @@ typedef union _GdkEvent GdkEvent;
 typedef struct _GtkWidget GtkWidget;
 typedef struct _GtkWindow GtkWindow;
 typedef struct _GtkContainer GtkContainer;
-typedef struct _GtkBox GtkBox;
-typedef struct _GtkFrame GtkFrame;
-typedef struct _GtkLabel GtkLabel;
-typedef struct _GtkButton GtkButton;
-typedef struct _GtkComboBox GtkComboBox;
-typedef struct _GtkComboBoxText GtkComboBoxText;
-typedef struct _GtkSpinButton GtkSpinButton;
-typedef struct _GtkScrolledWindow GtkScrolledWindow;
-typedef struct _GtkAdjustment GtkAdjustment;
-typedef struct _GtkTextView GtkTextView;
-typedef struct _GtkTextBuffer GtkTextBuffer;
-typedef struct _GtkTextMark GtkTextMark;
 typedef struct _GtkCssProvider GtkCssProvider;
 typedef struct _GtkStyleProvider GtkStyleProvider;
 
@@ -78,10 +65,6 @@ typedef enum {
     GDK_SCROLL_RIGHT  = 3,
     GDK_SCROLL_SMOOTH = 4
 } GdkScrollDirection;
-
-typedef struct {
-    void *dummy[32];
-} GtkTextIter;
 
 /* Cairo türleri ve sabitleri */
 typedef struct _cairo cairo_t;
@@ -129,24 +112,6 @@ typedef enum {
 } GtkWindowPosition;
 
 typedef enum {
-    GTK_ORIENTATION_HORIZONTAL = 0,
-    GTK_ORIENTATION_VERTICAL = 1
-} GtkOrientation;
-
-typedef enum {
-    GTK_POLICY_ALWAYS = 0,
-    GTK_POLICY_AUTOMATIC = 1,
-    GTK_POLICY_NEVER = 2
-} GtkPolicyType;
-
-typedef enum {
-    GTK_WRAP_NONE = 0,
-    GTK_WRAP_CHAR = 1,
-    GTK_WRAP_WORD = 2,
-    GTK_WRAP_WORD_CHAR = 3
-} GtkWrapMode;
-
-typedef enum {
     G_CONNECT_DEFAULT = 0
 } GConnectFlags;
 
@@ -156,15 +121,6 @@ typedef enum {
 #define GTK_WIDGET(w) ((GtkWidget *)(w))
 #define GTK_WINDOW(w) ((GtkWindow *)(w))
 #define GTK_CONTAINER(w) ((GtkContainer *)(w))
-#define GTK_BOX(w) ((GtkBox *)(w))
-#define GTK_FRAME(w) ((GtkFrame *)(w))
-#define GTK_LABEL(w) ((GtkLabel *)(w))
-#define GTK_BUTTON(w) ((GtkButton *)(w))
-#define GTK_COMBO_BOX(w) ((GtkComboBox *)(w))
-#define GTK_COMBO_BOX_TEXT(w) ((GtkComboBoxText *)(w))
-#define GTK_SPIN_BUTTON(w) ((GtkSpinButton *)(w))
-#define GTK_SCROLLED_WINDOW(w) ((GtkScrolledWindow *)(w))
-#define GTK_TEXT_VIEW(w) ((GtkTextView *)(w))
 #define GTK_STYLE_PROVIDER(p) ((GtkStyleProvider *)(p))
 #define G_CALLBACK(f) ((GCallback)(f))
 
@@ -194,8 +150,7 @@ void gtk_style_context_add_provider_for_screen(GdkScreen *screen,
                                                GtkStyleProvider *provider,
                                                guint priority);
 
-/* GTK yaşam döngüsü ve pencere */
-void gtk_init(int *argc, char ***argv);
+/* GTK yaşam döngüsü, pencere ve tuval olayları */
 gboolean gtk_init_check(int *argc, char ***argv);
 void gtk_main(void);
 void gtk_main_quit(void);
@@ -207,17 +162,7 @@ void gtk_window_set_position(GtkWindow *window, GtkWindowPosition position);
 void gtk_container_set_border_width(GtkContainer *container, guint border_width);
 void gtk_container_add(GtkContainer *container, GtkWidget *widget);
 
-/* Düzen ve widget fonksiyonları */
-GtkWidget *gtk_box_new(GtkOrientation orientation, gint spacing);
-void gtk_box_pack_start(GtkBox *box, GtkWidget *child, gboolean expand, gboolean fill, guint padding);
-GtkWidget *gtk_frame_new(const gchar *label);
-void gtk_frame_set_label(GtkFrame *frame, const gchar *label);
-GtkWidget *gtk_label_new(const gchar *str);
-void gtk_label_set_text(GtkLabel *label, const gchar *str);
-void gtk_label_set_markup(GtkLabel *label, const gchar *str);
-void gtk_label_set_xalign(GtkLabel *label, float xalign);
-GtkWidget *gtk_button_new_with_label(const gchar *label);
-void gtk_widget_set_sensitive(GtkWidget *widget, gboolean sensitive);
+GtkWidget *gtk_drawing_area_new(void);
 void gtk_widget_set_size_request(GtkWidget *widget, gint width, gint height);
 void gtk_widget_show_all(GtkWidget *widget);
 void gtk_widget_queue_draw(GtkWidget *widget);
@@ -232,43 +177,6 @@ gboolean gdk_event_get_coords(const GdkEvent *event, gdouble *x_win, gdouble *y_
 gboolean gdk_event_get_button(const GdkEvent *event, guint *button);
 gboolean gdk_event_get_scroll_direction(const GdkEvent *event, GdkScrollDirection *direction);
 gboolean gdk_event_get_scroll_deltas(const GdkEvent *event, gdouble *delta_x, gdouble *delta_y);
-
-GtkWidget *gtk_drawing_area_new(void);
-
-GtkWidget *gtk_combo_box_text_new(void);
-void gtk_combo_box_text_append_text(GtkComboBoxText *combo_box, const gchar *text);
-void gtk_combo_box_set_active(GtkComboBox *combo_box, gint index_);
-gint gtk_combo_box_get_active(GtkComboBox *combo_box);
-
-GtkWidget *gtk_spin_button_new_with_range(gdouble min, gdouble max, gdouble step);
-void gtk_spin_button_set_value(GtkSpinButton *spin_button, gdouble value);
-gint gtk_spin_button_get_value_as_int(GtkSpinButton *spin_button);
-
-GtkWidget *gtk_scrolled_window_new(GtkAdjustment *hadjustment, GtkAdjustment *vadjustment);
-void gtk_scrolled_window_set_policy(GtkScrolledWindow *scrolled_window,
-                                    GtkPolicyType hscrollbar_policy,
-                                    GtkPolicyType vscrollbar_policy);
-GtkAdjustment *gtk_scrolled_window_get_vadjustment(GtkScrolledWindow *scrolled_window);
-gdouble gtk_adjustment_get_upper(GtkAdjustment *adjustment);
-gdouble gtk_adjustment_get_page_size(GtkAdjustment *adjustment);
-void gtk_adjustment_set_value(GtkAdjustment *adjustment, gdouble value);
-
-GtkWidget *gtk_text_view_new(void);
-void gtk_text_view_set_editable(GtkTextView *text_view, gboolean setting);
-void gtk_text_view_set_cursor_visible(GtkTextView *text_view, gboolean setting);
-void gtk_text_view_set_wrap_mode(GtkTextView *text_view, GtkWrapMode wrap_mode);
-GtkTextBuffer *gtk_text_view_get_buffer(GtkTextView *text_view);
-void gtk_text_buffer_set_text(GtkTextBuffer *buffer, const gchar *text, gint len);
-void gtk_text_buffer_get_end_iter(GtkTextBuffer *buffer, GtkTextIter *iter);
-void gtk_text_buffer_insert(GtkTextBuffer *buffer, GtkTextIter *iter, const gchar *text, gint len);
-GtkTextMark *gtk_text_buffer_create_mark(GtkTextBuffer *buffer,
-                                         const gchar *mark_name,
-                                         const GtkTextIter *where,
-                                         gboolean left_gravity);
-void gtk_text_buffer_move_mark(GtkTextBuffer *buffer,
-                               GtkTextMark *mark,
-                               const GtkTextIter *where);
-void gtk_text_view_scroll_mark_onscreen(GtkTextView *text_view, GtkTextMark *mark);
 
 /* Cairo 2D çizim fonksiyonları */
 cairo_surface_t *cairo_image_surface_create(cairo_format_t format, int width, int height);
