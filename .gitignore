@@ -1,0 +1,7 @@
+build/
+sleeping_barber
+*.o
+*.out
+*.png
+.vscode/
+!.vscode/settings.json
