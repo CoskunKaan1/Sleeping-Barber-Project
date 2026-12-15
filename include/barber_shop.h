@@ -82,7 +82,10 @@ typedef struct {
     int served_order[NUM_CUSTOMERS];
     int served_order_count;
 
-    /* Durum Bayrakları */
+    /* Durum Bayrakları ve Konfigürasyon */
+    SimulationScenario scenario;
+    int haircut_duration_ms;
+    int arrival_base_ms;
     bool simulation_running;
     bool simulation_finished;
     double elapsed_sec;

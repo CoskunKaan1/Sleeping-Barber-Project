@@ -91,7 +91,7 @@ static int run_export_frames(BarberShop *shop, const char *dir) {
         barber_shop_get_snapshot(shop, &snap);
 
         if (!saved1 && snap.barber_state == BARBER_SLEEPING && snap.total_arrived == 0 &&
-            snap.simulation_running) {
+            snap.simulation_running && snap.event_count >= 2) {
             if (gui_export_snapshot_png(&snap, path1) == 0) {
                 printf("Kare kaydedildi: %s\n", path1);
                 saved1 = true;

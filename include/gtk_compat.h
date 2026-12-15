@@ -40,6 +40,10 @@ typedef void (*GClosureNotify)(gpointer data, void *closure);
 
 typedef struct _GError GError;
 typedef struct _GdkScreen GdkScreen;
+typedef struct _GdkDisplay GdkDisplay;
+typedef struct _GdkWindow GdkWindow;
+typedef struct _GdkCursor GdkCursor;
+typedef union _GdkEvent GdkEvent;
 typedef struct _GtkWidget GtkWidget;
 typedef struct _GtkWindow GtkWindow;
 typedef struct _GtkContainer GtkContainer;
@@ -57,6 +61,23 @@ typedef struct _GtkTextBuffer GtkTextBuffer;
 typedef struct _GtkTextMark GtkTextMark;
 typedef struct _GtkCssProvider GtkCssProvider;
 typedef struct _GtkStyleProvider GtkStyleProvider;
+
+typedef enum {
+    GDK_POINTER_MOTION_MASK = 1 << 2,
+    GDK_BUTTON_PRESS_MASK   = 1 << 8,
+    GDK_BUTTON_RELEASE_MASK = 1 << 9,
+    GDK_LEAVE_NOTIFY_MASK   = 1 << 13,
+    GDK_SCROLL_MASK         = 1 << 21,
+    GDK_SMOOTH_SCROLL_MASK  = 1 << 23
+} GdkEventMask;
+
+typedef enum {
+    GDK_SCROLL_UP     = 0,
+    GDK_SCROLL_DOWN   = 1,
+    GDK_SCROLL_LEFT   = 2,
+    GDK_SCROLL_RIGHT  = 3,
+    GDK_SCROLL_SMOOTH = 4
+} GdkScrollDirection;
 
 typedef struct {
     void *dummy[32];
@@ -202,6 +223,15 @@ void gtk_widget_show_all(GtkWidget *widget);
 void gtk_widget_queue_draw(GtkWidget *widget);
 gint gtk_widget_get_allocated_width(GtkWidget *widget);
 gint gtk_widget_get_allocated_height(GtkWidget *widget);
+void gtk_widget_add_events(GtkWidget *widget, gint events);
+GdkWindow *gtk_widget_get_window(GtkWidget *widget);
+GdkDisplay *gdk_window_get_display(GdkWindow *window);
+GdkCursor *gdk_cursor_new_from_name(GdkDisplay *display, const gchar *name);
+void gdk_window_set_cursor(GdkWindow *window, GdkCursor *cursor);
+gboolean gdk_event_get_coords(const GdkEvent *event, gdouble *x_win, gdouble *y_win);
+gboolean gdk_event_get_button(const GdkEvent *event, guint *button);
+gboolean gdk_event_get_scroll_direction(const GdkEvent *event, GdkScrollDirection *direction);
+gboolean gdk_event_get_scroll_deltas(const GdkEvent *event, gdouble *delta_x, gdouble *delta_y);
 
 GtkWidget *gtk_drawing_area_new(void);
 

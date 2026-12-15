@@ -9,10 +9,10 @@ typedef struct {
     const char *auto_screenshot_path;
 } GuiOptions;
 
-/* Cairo 2D sahneyi verilen tuvale çizer */
+/* Tam pencere Cairo 2D arayüzünü verilen tuvale çizer (çalıştırılabilir kontroller dahil) */
 void gui_render_scene(cairo_t *cr, int width, int height, const BarberShopSnapshot *snap);
 
-/* Anlık sahneyi yüksek çözünürlüklü PNG dosyasına aktarır */
+/* Anlık tam arayüzü 16:9 yüksek çözünürlüklü PNG dosyasına aktarır */
 int gui_export_snapshot_png(const BarberShopSnapshot *snap, const char *filepath);
 
 /* GTK3 masaüstü penceresini başlatır */

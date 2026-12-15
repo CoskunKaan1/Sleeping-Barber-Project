@@ -749,6 +749,9 @@ void barber_shop_get_snapshot(BarberShop *shop, BarberShopSnapshot *out_snapshot
     out_snapshot->seated_order_count = shop->seated_order_count;
     out_snapshot->served_order_count = shop->served_order_count;
 
+    out_snapshot->scenario = shop->scenario;
+    out_snapshot->haircut_duration_ms = shop->haircut_duration_ms;
+    out_snapshot->arrival_base_ms = shop->arrival_base_ms;
     out_snapshot->simulation_running = shop->simulation_running;
     out_snapshot->simulation_finished = shop->simulation_finished;
     if (shop->simulation_running) {
